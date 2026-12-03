@@ -19,7 +19,9 @@ Aktualizacje przychodzą zwykłym `sudo apt upgrade`.
 
 ## Lista serwerów
 
-`~/.config/rdp-ekrany-serwery.json` (poza paczką — tu są Twoje konta):
+Najprościej w edytorze: w ikonie „Edytuj listę serwerów…”, w oknie przycisk „Edytuj listę…” albo `rdp-ekrany --edytuj`. Dodawanie, usuwanie, kolejność, nazwa w menu, adres, użytkownik, domena. Przy pierwszym uruchomieniu (brak listy) edytor otwiera się sam.
+
+Lista to plik `~/.config/rdp-ekrany-serwery.json` (poza paczką — tu są Twoje konta). Może być dowiązaniem (np. do własnego repo z konfiguracją) — edytor zapisuje do pliku docelowego i zostawia dowiązanie.
 
 ```json
 [
@@ -28,7 +30,7 @@ Aktualizacje przychodzą zwykłym `sudo apt upgrade`.
 ]
 ```
 
-`domena` jest opcjonalna. Przykład: `/usr/share/doc/rdp-ekrany/serwery.example.json`. Po zmianie listy: w ikonie „Odśwież listę serwerów”.
+`domena` jest opcjonalna. Przykład: `/usr/share/doc/rdp-ekrany/serwery.example.json`. Po ręcznej zmianie pliku: w ikonie „Odśwież listę serwerów” (po edytorze menu odświeża się samo).
 
 `rdp-ekrany <adres>` otwiera okno od razu z tym serwerem.
 

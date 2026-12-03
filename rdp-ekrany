@@ -7,6 +7,7 @@ Serwery czyta z ~/.config/rdp-ekrany-serwery.json (poza repo: konta i domeny), n
 ("domena" opcjonalna). Ostatni wybór ekranów zapamiętuje osobno dla każdego serwera
 (~/.config/rdp-ekrany.json).
 `rdp-ekrany <adres>` otwiera okno z tym serwerem (używa tego ikona w pasku, rdp-tray).
+`rdp-ekrany --edytuj` otwiera edytor listy serwerów.
 Hasło trafia do xfreerdp przez stdin (/args-from:stdin), więc nie widać go w `ps`.
 FreeRDP wymaga, żeby wybrane ekrany się stykały (bez dziur, np. lewy + prawy bez środkowego).
 """
@@ -16,18 +17,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 SERWERY_PLIK = os.path.expanduser("~/.config/rdp-ekrany-serwery.json")
-PRZYKLAD = """[
-  {"nazwa": "biuro (jan)", "adres": "192.168.1.10", "uzytkownik": "jan"},
-  {"nazwa": "serwer (FIRMA\\\\jan)", "adres": "192.168.1.20", "uzytkownik": "jan", "domena": "FIRMA"}
-]"""
 # freerdp-x11 daje `xfreerdp`, freerdp3-x11 — `xfreerdp3`
 XFREERDP = shutil.which("xfreerdp") or shutil.which("xfreerdp3") or "xfreerdp"
 
@@ -43,6 +42,25 @@ def wczytaj_serwery():
     with open(SERWERY_PLIK) as f:
         return [(s["nazwa"], s["adres"], s["uzytkownik"], s.get("domena"))
                 for s in json.load(f)]
+
+
+def zapisz_serwery(lista):
+    """Zapis listy [(nazwa, adres, użytkownik, domena)]. Plik bywa dowiązaniem (np. do repo):
+    piszemy do pliku docelowego przez plik tymczasowy obok niego, dowiązanie zostaje."""
+    cel = os.path.realpath(SERWERY_PLIK)
+    os.makedirs(os.path.dirname(cel), exist_ok=True)
+    dane = []
+    for nazwa, adres, user, domena in lista:
+        d = {"nazwa": nazwa, "adres": adres, "uzytkownik": user}
+        if domena:
+            d["domena"] = domena
+        dane.append(d)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cel), prefix=".rdp-ekrany-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(dane, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, cel)
 
 
 def monitory():
@@ -103,6 +121,159 @@ def domyslne(mon):
     return wybor
 
 
+class Edytor(Gtk.Window):
+    """Edytor listy serwerów: tabela u góry, formularz zaznaczonego serwera pod nią."""
+
+    POLA = [("Nazwa w menu", "np. biuro (jan) — puste: adres (użytkownik)"),
+            ("Adres", "IP lub nazwa hosta, opcjonalnie :port"),
+            ("Użytkownik", "login albo e-mail konta Microsoft"),
+            ("Domena", "opcjonalnie, np. FIRMA")]
+
+    def __init__(self, po_zapisie=None, rodzic=None):
+        super().__init__(title="RDP — lista serwerów")
+        self.po_zapisie = po_zapisie
+        if rodzic:
+            self.set_transient_for(rodzic)
+            self.set_modal(True)
+        self.set_border_width(12)
+        self.set_default_size(720, 460)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.blokuj = False
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(box)
+
+        self.model = Gtk.ListStore(str, str, str, str)
+        try:
+            for serwer in wczytaj_serwery():
+                self.model.append([x or "" for x in serwer])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError) as e:
+            blad(f"Nie udało się odczytać {SERWERY_PLIK}: {e}\nZaczynasz od pustej listy.")
+
+        self.tabela = Gtk.TreeView(model=self.model)
+        for i, (tytul, _) in enumerate(self.POLA):
+            kol = Gtk.TreeViewColumn(tytul, Gtk.CellRendererText(), text=i)
+            kol.set_resizable(True)
+            kol.set_expand(i == 0)
+            self.tabela.append_column(kol)
+        self.tabela.get_selection().connect("changed", self.zaznaczenie)
+        przewijanie = Gtk.ScrolledWindow()
+        przewijanie.set_shadow_type(Gtk.ShadowType.IN)
+        przewijanie.add(self.tabela)
+        box.pack_start(przewijanie, True, True, 0)
+
+        narzedzia = Gtk.Box(spacing=6)
+        for etykieta, akcja in [("Dodaj", self.dodaj), ("Usuń", self.usun),
+                                ("W górę", lambda *_: self.przesun(-1)),
+                                ("W dół", lambda *_: self.przesun(1))]:
+            b = Gtk.Button(label=etykieta)
+            b.connect("clicked", akcja)
+            narzedzia.pack_start(b, False, False, 0)
+        box.pack_start(narzedzia, False, False, 0)
+
+        ramka = Gtk.Frame(label="Zaznaczony serwer")
+        siatka = Gtk.Grid(row_spacing=6, column_spacing=10, border_width=10)
+        ramka.add(siatka)
+        self.pola = []
+        for i, (tytul, podpowiedz) in enumerate(self.POLA):
+            siatka.attach(Gtk.Label(label=tytul + ":", xalign=1), 0, i, 1, 1)
+            e = Gtk.Entry(hexpand=True, placeholder_text=podpowiedz)
+            e.connect("changed", self.pole_zmienione, i)
+            siatka.attach(e, 1, i, 1, 1)
+            self.pola.append(e)
+        box.pack_start(ramka, False, False, 0)
+        self.ramka = ramka
+
+        self.info = Gtk.Label(xalign=0)
+        box.pack_start(self.info, False, False, 0)
+
+        dol = Gtk.Box(spacing=6)
+        zapisz = Gtk.Button(label="Zapisz")
+        zapisz.get_style_context().add_class("suggested-action")
+        zapisz.connect("clicked", self.zapisz)
+        dol.pack_end(zapisz, False, False, 0)
+        anuluj = Gtk.Button(label="Anuluj")
+        anuluj.connect("clicked", lambda *_: self.destroy())
+        dol.pack_end(anuluj, False, False, 0)
+        dol.pack_start(Gtk.Label(label=f"Plik: {SERWERY_PLIK}", xalign=0,
+                                 ellipsize=Pango.EllipsizeMode.MIDDLE), True, True, 0)
+        box.pack_start(dol, False, False, 0)
+
+        self.connect("key-press-event",
+                     lambda _, ev: ev.keyval == Gdk.KEY_Escape and self.destroy())
+        if len(self.model):
+            self.tabela.get_selection().select_path(0)
+        self.zaznaczenie()
+
+    def zaznaczony(self):
+        return self.tabela.get_selection().get_selected()[1]
+
+    def zaznaczenie(self, *_):
+        it = self.zaznaczony()
+        self.ramka.set_sensitive(it is not None)
+        self.blokuj = True
+        for i, e in enumerate(self.pola):
+            e.set_text(self.model[it][i] if it else "")
+        self.blokuj = False
+
+    def pole_zmienione(self, entry, i):
+        it = self.zaznaczony()
+        if it and not self.blokuj:
+            self.model[it][i] = entry.get_text().strip()
+
+    def dodaj(self, *_):
+        it = self.model.append(["", "", "", ""])
+        self.tabela.get_selection().select_iter(it)
+        self.tabela.scroll_to_cell(self.model.get_path(it), None, False, 0, 0)
+        self.pola[1].grab_focus()
+
+    def usun(self, *_):
+        it = self.zaznaczony()
+        if not it:
+            return
+        nr = self.model.get_path(it)[0]
+        self.model.remove(it)
+        if len(self.model):
+            self.tabela.get_selection().select_path(min(nr, len(self.model) - 1))
+        self.zaznaczenie()
+
+    def przesun(self, o):
+        it = self.zaznaczony()
+        if not it:
+            return
+        nr = self.model.get_path(it)[0]
+        if 0 <= nr + o < len(self.model):
+            inny = self.model.get_iter(nr + o)
+            if o < 0:
+                self.model.move_before(it, inny)
+            else:
+                self.model.move_after(it, inny)
+
+    def zapisz(self, *_):
+        lista, adresy = [], set()
+        for nr, (nazwa, adres, user, domena) in enumerate(self.model, 1):
+            if not adres or not user:
+                self.info.set_markup(f"<b>Serwer nr {nr}: uzupełnij adres i użytkownika.</b>")
+                self.tabela.get_selection().select_path(nr - 1)
+                return
+            if adres in adresy:
+                self.info.set_markup(f"<b>Adres {adres} jest na liście dwa razy.</b>")
+                self.tabela.get_selection().select_path(nr - 1)
+                return
+            adresy.add(adres)
+            lista.append((nazwa or f"{adres} ({user})", adres, user, domena or None))
+        try:
+            zapisz_serwery(lista)
+        except OSError as e:
+            self.info.set_markup(f"<b>Nie udało się zapisać:</b> {e}")
+            return
+        if self.po_zapisie:
+            self.po_zapisie()
+        self.destroy()
+
+
 class Okno(Gtk.Window):
     def __init__(self, mon):
         super().__init__(title="RDP — wybór ekranów")
@@ -124,7 +295,12 @@ class Okno(Gtk.Window):
         else:
             self.serwer.set_active(min(self.konfig.get("ostatni", 0), len(SERWERY) - 1))
         self.serwer.connect("changed", lambda *_: self.wczytaj_wybor())
-        box.pack_start(self.serwer, False, False, 0)
+        rzad = Gtk.Box(spacing=6)
+        rzad.pack_start(self.serwer, True, True, 0)
+        edytuj = Gtk.Button(label="Edytuj listę…")
+        edytuj.connect("clicked", lambda *_: Edytor(self.przeladuj_serwery, self).show_all())
+        rzad.pack_start(edytuj, False, False, 0)
+        box.pack_start(rzad, False, False, 0)
 
         box.pack_start(Gtk.Label(label="Kliknij ekrany, na których ma być pulpit:",
                                  xalign=0), False, False, 0)
@@ -171,6 +347,16 @@ class Okno(Gtk.Window):
         self.connect("key-press-event", self.klawisz)
         self.wczytaj_wybor()
         self.haslo.grab_focus()
+
+    def przeladuj_serwery(self):
+        global SERWERY
+        adres = self.adres() if SERWERY else None
+        SERWERY = wczytaj_serwery()
+        self.serwer.remove_all()
+        for nazwa, *_ in SERWERY:
+            self.serwer.append_text(nazwa)
+        adresy = [s[1] for s in SERWERY]
+        self.serwer.set_active(adresy.index(adres) if adres in adresy else 0)
 
     # --- stan ---
     def adres(self):
@@ -306,14 +492,35 @@ def blad(tekst):
     d.destroy()
 
 
+def edytor_osobno():
+    """Sam edytor (rdp-ekrany --edytuj albo brak listy serwerów)."""
+    e = Edytor()
+    e.connect("destroy", Gtk.main_quit)
+    e.show_all()
+    Gtk.main()
+
+
 def main():
     global SERWERY
+    if sys.argv[1:2] == ["--edytuj"]:
+        edytor_osobno()
+        return
     try:
         SERWERY = wczytaj_serwery()
+    except FileNotFoundError:
+        SERWERY = []  # pierwszy start: od razu edytor
     except (OSError, ValueError, KeyError) as e:
         blad(f"Brak lub błąd listy serwerów {SERWERY_PLIK}:\n{e}\n\n"
-             f"Utwórz ten plik, np.:\n{PRZYKLAD}")
-        sys.exit(1)
+             "Otworzę edytor listy serwerów.")
+        SERWERY = []
+    if not SERWERY:
+        edytor_osobno()
+        try:
+            SERWERY = wczytaj_serwery()
+        except (OSError, ValueError, KeyError):
+            SERWERY = []
+        if not SERWERY:
+            sys.exit(1)
     mon = monitory()
     if not mon:
         blad(f"Nie udało się odczytać monitorów z `{XFREERDP} /list:monitor`.")

@@ -2,7 +2,8 @@
 """Ikona RDP w górnym pasku GNOME (AppIndicator): menu z serwerami → okno rdp-ekrany.
 
 Serwery z ~/.config/rdp-ekrany-serwery.json (ten sam plik co rdp-ekrany), czytane przy
-starcie; po zmianie listy: „Odśwież listę serwerów” w menu.
+starcie i po zamknięciu edytora („Edytuj listę serwerów…”); po zmianie pliku ręcznie:
+„Odśwież listę serwerów”.
 Wymaga: gir1.2-ayatanaappindicator3-0.1 i włączonego rozszerzenia ubuntu-appindicators.
 """
 import json
@@ -29,7 +30,13 @@ def serwery():
 
 
 def uruchom(*argumenty):
-    subprocess.Popen([RDP_EKRANY, *argumenty], start_new_session=True)
+    return subprocess.Popen([RDP_EKRANY, *argumenty], start_new_session=True)
+
+
+def edytuj(menu):
+    p = uruchom("--edytuj")
+    # po zamknięciu edytora odśwież menu
+    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, p.pid, lambda *_: zbuduj_menu(menu))
 
 
 def zbuduj_menu(menu):
@@ -41,7 +48,7 @@ def zbuduj_menu(menu):
         poz.connect("activate", lambda _, a=adres: uruchom(a))
         menu.append(poz)
     if not lista:
-        poz = Gtk.MenuItem(label=f"Brak serwerów w {SERWERY_PLIK}")
+        poz = Gtk.MenuItem(label="Brak serwerów — dodaj w „Edytuj listę serwerów…”")
         poz.set_sensitive(False)
         menu.append(poz)
     menu.append(Gtk.SeparatorMenuItem())
@@ -50,6 +57,9 @@ def zbuduj_menu(menu):
     menu.append(poz)
     poz = Gtk.MenuItem(label="Odśwież listę serwerów")
     poz.connect("activate", lambda _: GLib.idle_add(zbuduj_menu, menu))
+    menu.append(poz)
+    poz = Gtk.MenuItem(label="Edytuj listę serwerów…")
+    poz.connect("activate", lambda _: edytuj(menu))
     menu.append(poz)
     poz = Gtk.MenuItem(label="Zamknij ikonę")
     poz.connect("activate", lambda _: Gtk.main_quit())
