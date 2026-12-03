@@ -31,7 +31,9 @@ SERWERY_PLIK = os.path.expanduser("~/.config/rdp-ekrany-serwery.json")
 XFREERDP = shutil.which("xfreerdp") or shutil.which("xfreerdp3") or "xfreerdp"
 
 OPCJE = ["/gfx", "/gdi:hw", "/network:auto", "/dynamic-resolution",
-         "/scale:100", "/cache:bitmap:on"]
+         "/scale:100", "/cache:bitmap:on",
+         # głośniki i mikrofon laptopa w sesji (rozmowy)
+         "/sound:sys:pulse", "/microphone:sys:pulse"]
 
 KONFIG = os.path.expanduser("~/.config/rdp-ekrany.json")
 LOG = os.path.expanduser("~/.cache/rdp-ekrany.log")

@@ -37,7 +37,7 @@ Lista to plik `~/.config/rdp-ekrany-serwery.json` (poza paczką — tu są Twoje
 ## Jak to działa
 
 - Monitory i ich numery: `xfreerdp /list:monitor` (te same numery co `/monitors:`).
-- Opcje xfreerdp: `/gfx /gdi:hw /network:auto /dynamic-resolution /scale:100 /cache:bitmap:on`; przy jednym ekranie pełny ekran na nim.
+- Opcje xfreerdp: `/gfx /gdi:hw /network:auto /dynamic-resolution /scale:100 /cache:bitmap:on /sound:sys:pulse /microphone:sys:pulse` (głośniki i mikrofon laptopa w sesji); przy jednym ekranie pełny ekran na nim.
 - Hasło idzie przez `/args-from:stdin` — nie widać go w `ps` ani w logu. Puste pole = bez hasła z programu.
 - Pliki: wybór ekranów `~/.config/rdp-ekrany.json`, log `~/.cache/rdp-ekrany.log`.
 
