@@ -4,7 +4,7 @@ Section: net
 Priority: optional
 Architecture: all
 Maintainer: Grzegorz Mormul <34692717+Gremore@users.noreply.github.com>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, freerdp-x11 | freerdp3-x11
+Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, x11-utils, freerdp-x11 | freerdp3-x11
 Homepage: https://github.com/Gremore/rdp-ekrany
 Description: RDP (FreeRDP) z graficznym wyborem monitorów
  Okno GTK do łączenia się przez RDP: wybór serwera z listy i kliknięcie

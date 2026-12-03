@@ -8,6 +8,9 @@ Serwery czyta z ~/.config/rdp-ekrany-serwery.json (poza repo: konta i domeny), n
 (~/.config/rdp-ekrany.json).
 `rdp-ekrany <adres>` otwiera okno z tym serwerem (używa tego ikona w pasku, rdp-tray).
 `rdp-ekrany --edytuj` otwiera edytor listy serwerów.
+Otwarte połączenia są w ~/.cache/rdp-ekrany-sesje.json (proces xfreerdp, serwer, od kiedy).
+`rdp-ekrany --pokaz|--minimalizuj|--rozlacz <pid>` działa na okno/połączenie z tej listy
+(używa tego menu „Otwarte sesje” w ikonie).
 Hasło trafia do xfreerdp przez stdin (/args-from:stdin), więc nie widać go w `ps`.
 FreeRDP wymaga, żeby wybrane ekrany się stykały (bez dziur, np. lewy + prawy bez środkowego).
 """
@@ -18,6 +21,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+
+# okno xfreerdp jest oknem X11 (na Waylandzie przez XWayland): do pokazania
+# i minimalizacji GDK musi mówić po X11
+if sys.argv[1:2] in (["--pokaz"], ["--minimalizuj"]):
+    os.environ["GDK_BACKEND"] = "x11"
 
 import gi
 
@@ -37,6 +46,7 @@ OPCJE = ["/gfx", "/gdi:hw", "/network:auto", "/dynamic-resolution",
 
 KONFIG = os.path.expanduser("~/.config/rdp-ekrany.json")
 LOG = os.path.expanduser("~/.cache/rdp-ekrany.log")
+SESJE = os.path.expanduser("~/.cache/rdp-ekrany-sesje.json")
 
 
 def wczytaj_serwery():
@@ -87,6 +97,74 @@ def zapisz_konfig(k):
     os.makedirs(os.path.dirname(KONFIG), exist_ok=True)
     with open(KONFIG, "w") as f:
         json.dump(k, f, indent=2)
+
+
+def zyje(pid):
+    """Czy proces o tym numerze to nadal xfreerdp (numer mógł dostać inny program)."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"freerdp" in f.read()
+    except OSError:
+        return False
+
+
+def sesje():
+    """Otwarte połączenia [{pid, nazwa, adres, start}], bez zakończonych."""
+    try:
+        with open(SESJE) as f:
+            return [s for s in json.load(f) if zyje(s["pid"])]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def zapisz_sesje(lista):
+    os.makedirs(os.path.dirname(SESJE), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(SESJE), prefix=".rdp-ekrany-sesje-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(lista, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SESJE)
+
+
+def okna(pid):
+    """Okna X11 procesu (z _NET_CLIENT_LIST i _NET_WM_PID, przez xprop)."""
+    def xprop(*arg):
+        return subprocess.run(["xprop", *arg], capture_output=True, text=True).stdout
+    wynik = []
+    for xid in re.findall(r"0x[0-9a-f]+", xprop("-root", "_NET_CLIENT_LIST")):
+        m = re.search(r"= (\d+)", xprop("-id", xid, "_NET_WM_PID"))
+        if m and int(m[1]) == pid:
+            wynik.append(int(xid, 16))
+    return wynik
+
+
+def okno_akcja(akcja, pid):
+    """--pokaz: na wierzch (menedżer okien przy tym przywraca zminimalizowane);
+    --minimalizuj: do paska. Okna obce dla GDK, więc przez GdkX11."""
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11
+    ekran = Gdk.Display.get_default()
+    lista = okna(pid)
+    for xid in lista:
+        w = GdkX11.X11Window.foreign_new_for_display(ekran, xid)
+        if akcja == "--pokaz":
+            w.focus(Gdk.CURRENT_TIME)
+        else:
+            w.iconify()
+    ekran.flush()
+    return bool(lista)
+
+
+def rozlacz(pid, czekaj=5):
+    """Zamyka xfreerdp (SIGTERM = zwykłe rozłączenie; sesja w Windows zostaje)."""
+    if not zyje(pid):
+        return
+    os.kill(pid, 15)
+    koniec = time.monotonic() + czekaj
+    while zyje(pid) and time.monotonic() < koniec:
+        time.sleep(0.1)
+    if zyje(pid):
+        os.kill(pid, 9)
+    zapisz_sesje([s for s in sesje() if s["pid"] != pid])
 
 
 def stykaja_sie(a, b):
@@ -426,6 +504,8 @@ class Okno(Gtk.Window):
         idx = self.serwer.get_active()
         _, adres, user, domena = SERWERY[idx]
         ids = self.posortowane()
+        if not self.juz_otwarte(adres):
+            return
 
         self.konfig["ostatni"] = idx
         self.konfig.setdefault("ekrany", {})[adres] = ids
@@ -453,11 +533,41 @@ class Okno(Gtk.Window):
                              stdout=log, stderr=log, text=True, start_new_session=True)
         p.stdin.write("\n".join(argumenty) + "\n")
         p.stdin.close()
+        zapisz_sesje(sesje() + [{"pid": p.pid, "nazwa": SERWERY[idx][0], "adres": adres,
+                                  "start": time.strftime("%H:%M")}])
 
         # Okno chowamy, ale czekamy chwilę: jeśli xfreerdp padnie od razu, pokazujemy błąd.
         self.hide()
         self.proces, self.czekanie = p, 0
         GLib.timeout_add(500, self.sprawdz_start)
+
+    def juz_otwarte(self, adres):
+        """Gdy z tym serwerem jest już połączenie: przejść do niego, połączyć od nowa
+        albo anulować. True = łączymy."""
+        otwarte = [s for s in sesje() if s["adres"] == adres]
+        if not otwarte:
+            return True
+        d = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.QUESTION,
+                              text="To połączenie jest już otwarte")
+        d.format_secondary_text(
+            f"{otwarte[0]['nazwa']} — połączone od {otwarte[0]['start']}.\n"
+            "„Połącz od nowa” zamyka obecne okno; sesja w Windows zostaje i nowe "
+            "połączenie do niej wraca.")
+        d.add_buttons("Anuluj", Gtk.ResponseType.CANCEL,
+                      "Połącz od nowa", 1,
+                      "Przejdź do otwartego", 2)
+        d.set_default_response(2)
+        odp = d.run()
+        d.destroy()
+        if odp == 2:
+            subprocess.Popen([os.path.realpath(__file__), "--pokaz", str(otwarte[0]["pid"])])
+            Gtk.main_quit()
+            return False
+        if odp == 1:
+            for s in otwarte:
+                rozlacz(s["pid"])
+            return True
+        return False
 
     def sprawdz_start(self):
         kod = self.proces.poll()
@@ -504,6 +614,14 @@ def edytor_osobno():
 
 def main():
     global SERWERY
+    if sys.argv[1:2] in (["--pokaz"], ["--minimalizuj"], ["--rozlacz"]) and len(sys.argv) == 3:
+        pid = int(sys.argv[2])
+        if sys.argv[1] == "--rozlacz":
+            rozlacz(pid)
+        elif not okno_akcja(sys.argv[1], pid):
+            print(f"Brak okna procesu {pid}.", file=sys.stderr)
+            sys.exit(1)
+        return
     if sys.argv[1:2] == ["--edytuj"]:
         edytor_osobno()
         return

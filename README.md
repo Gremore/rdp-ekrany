@@ -3,7 +3,7 @@
 Pulpit zdalny (RDP, FreeRDP) na **wybranych monitorach**, z okienkiem zamiast długiej komendy `xfreerdp /multimon /monitors:…`.
 
 - **`rdp-ekrany`** — okno: wybierasz serwer, klikasz monitory (ułożone jak na biurku), opcjonalnie hasło, „Połącz”. Zapamiętuje wybór ekranów osobno dla każdego serwera.
-- **`rdp-tray`** — ikona w górnym pasku GNOME z listą serwerów; startuje sama po zalogowaniu.
+- **`rdp-tray`** — ikona w górnym pasku GNOME z listą serwerów i otwartych sesji (pokaż, minimalizuj, rozłącz); startuje sama po zalogowaniu.
 
 Linux z X11 lub Wayland (XWayland), GTK 3, FreeRDP 3. Sprawdzone na Ubuntu 26.04 z GNOME.
 
@@ -34,12 +34,24 @@ Lista to plik `~/.config/rdp-ekrany-serwery.json` (poza paczką — tu są Twoje
 
 `rdp-ekrany <adres>` otwiera okno od razu z tym serwerem.
 
+## Otwarte sesje
+
+Na górze menu ikony jest „Otwarte sesje”: każde połączenie (serwer, od której godziny) z podmenu:
+
+- **Pokaż** — okno sesji na wierzch (także zminimalizowane),
+- **Minimalizuj** — do paska,
+- **Rozłącz** — zamyka xfreerdp; sesja w Windows zostaje i kolejne połączenie do niej wraca.
+
+Przy łączeniu z serwerem, z którym połączenie już jest, okno pyta: przejść do otwartego, połączyć od nowa (stare zamyka) albo anulować.
+
+Z terminala: `rdp-ekrany --pokaz|--minimalizuj|--rozlacz <pid>`. Lista: `~/.cache/rdp-ekrany-sesje.json` (tylko połączenia otwarte przez rdp-ekrany; zakończone znikają same).
+
 ## Jak to działa
 
 - Monitory i ich numery: `xfreerdp /list:monitor` (te same numery co `/monitors:`).
 - Opcje xfreerdp: `/gfx /gdi:hw /network:auto /dynamic-resolution /scale:100 /cache:bitmap:on /sound:sys:pulse /microphone:sys:pulse` (głośniki i mikrofon laptopa w sesji); przy jednym ekranie pełny ekran na nim.
 - Hasło idzie przez `/args-from:stdin` — nie widać go w `ps` ani w logu. Puste pole = bez hasła z programu.
-- Pliki: wybór ekranów `~/.config/rdp-ekrany.json`, log `~/.cache/rdp-ekrany.log`.
+- Pliki: wybór ekranów `~/.config/rdp-ekrany.json`, log `~/.cache/rdp-ekrany.log`, otwarte sesje `~/.cache/rdp-ekrany-sesje.json`.
 
 ## Ograniczenia FreeRDP
 
