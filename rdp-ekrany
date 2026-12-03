@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""RDP z wyborem ekranów: okno z układem monitorów, klikasz te, na których ma być pulpit.
+
+Monitory i ich numery bierze z `xfreerdp /list:monitor` (te same numery co /monitors:).
+Serwery czyta z ~/.config/rdp-ekrany-serwery.json (poza repo: konta i domeny), np.:
+  [{"nazwa": "serwer (jan)", "adres": "10.0.0.5", "uzytkownik": "jan", "domena": "firma"}]
+("domena" opcjonalna). Ostatni wybór ekranów zapamiętuje osobno dla każdego serwera
+(~/.config/rdp-ekrany.json).
+`rdp-ekrany <adres>` otwiera okno z tym serwerem (używa tego ikona w pasku, rdp-tray).
+Hasło trafia do xfreerdp przez stdin (/args-from:stdin), więc nie widać go w `ps`.
+FreeRDP wymaga, żeby wybrane ekrany się stykały (bez dziur, np. lewy + prawy bez środkowego).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+SERWERY_PLIK = os.path.expanduser("~/.config/rdp-ekrany-serwery.json")
+PRZYKLAD = """[
+  {"nazwa": "biuro (jan)", "adres": "192.168.1.10", "uzytkownik": "jan"},
+  {"nazwa": "serwer (FIRMA\\\\jan)", "adres": "192.168.1.20", "uzytkownik": "jan", "domena": "FIRMA"}
+]"""
+# freerdp-x11 daje `xfreerdp`, freerdp3-x11 — `xfreerdp3`
+XFREERDP = shutil.which("xfreerdp") or shutil.which("xfreerdp3") or "xfreerdp"
+
+OPCJE = ["/gfx", "/gdi:hw", "/network:auto", "/dynamic-resolution",
+         "/scale:100", "/cache:bitmap:on"]
+
+KONFIG = os.path.expanduser("~/.config/rdp-ekrany.json")
+LOG = os.path.expanduser("~/.cache/rdp-ekrany.log")
+
+
+def wczytaj_serwery():
+    """[(nazwa, adres, użytkownik, domena albo None)] z SERWERY_PLIK."""
+    with open(SERWERY_PLIK) as f:
+        return [(s["nazwa"], s["adres"], s["uzytkownik"], s.get("domena"))
+                for s in json.load(f)]
+
+
+def monitory():
+    """[(id, x, y, w, h, główny)] z `xfreerdp /list:monitor`."""
+    out = subprocess.run([XFREERDP, "/list:monitor"], capture_output=True,
+                         text=True).stdout
+    wynik = []
+    for m in re.finditer(r"(\*?)\s*\[(\d+)\]\s+(\d+)x(\d+)\s+\+(-?\d+)\+(-?\d+)", out):
+        wynik.append((int(m[2]), int(m[5]), int(m[6]), int(m[3]), int(m[4]), m[1] == "*"))
+    return wynik
+
+
+def wczytaj_konfig():
+    try:
+        with open(KONFIG) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def zapisz_konfig(k):
+    os.makedirs(os.path.dirname(KONFIG), exist_ok=True)
+    with open(KONFIG, "w") as f:
+        json.dump(k, f, indent=2)
+
+
+def stykaja_sie(a, b):
+    """Czy dwa monitory mają wspólny kawałek krawędzi."""
+    ax, ay, aw, ah = a[1:5]
+    bx, by, bw, bh = b[1:5]
+    pion = (ax + aw == bx or bx + bw == ax) and ay < by + bh and by < ay + ah
+    poziom = (ay + ah == by or by + bh == ay) and ax < bx + bw and bx < ax + aw
+    return pion or poziom
+
+
+def spojny(mon, wybor):
+    """Czy wybrane monitory tworzą jeden kawałek (FreeRDP odrzuca układ z dziurami)."""
+    wyb = [m for m in mon if m[0] in wybor]
+    if not wyb:
+        return False
+    odwiedzone, stos = {wyb[0][0]}, [wyb[0]]
+    while stos:
+        a = stos.pop()
+        for b in wyb:
+            if b[0] not in odwiedzone and stykaja_sie(a, b):
+                odwiedzone.add(b[0])
+                stos.append(b)
+    return len(odwiedzone) == len(wyb)
+
+
+def domyslne(mon):
+    """Lewy + środkowy (tak jak dotąd /monitors:0,2): główny i ten na lewo od niego."""
+    glowny = next((m for m in mon if m[5]), mon[0])
+    lewe = [m for m in mon if m[1] + m[3] <= glowny[1]]
+    wybor = {glowny[0]}
+    if lewe:
+        wybor.add(max(lewe, key=lambda m: m[1])[0])
+    return wybor
+
+
+class Okno(Gtk.Window):
+    def __init__(self, mon):
+        super().__init__(title="RDP — wybór ekranów")
+        self.mon = mon
+        self.konfig = wczytaj_konfig()
+        self.set_border_width(12)
+        self.set_position(Gtk.WindowPosition.CENTER)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(box)
+
+        box.pack_start(Gtk.Label(label="Serwer:", xalign=0), False, False, 0)
+        self.serwer = Gtk.ComboBoxText()
+        for nazwa, *_ in SERWERY:
+            self.serwer.append_text(nazwa)
+        adresy = [s[1] for s in SERWERY]
+        if len(sys.argv) > 1 and sys.argv[1] in adresy:
+            self.serwer.set_active(adresy.index(sys.argv[1]))
+        else:
+            self.serwer.set_active(min(self.konfig.get("ostatni", 0), len(SERWERY) - 1))
+        self.serwer.connect("changed", lambda *_: self.wczytaj_wybor())
+        box.pack_start(self.serwer, False, False, 0)
+
+        box.pack_start(Gtk.Label(label="Kliknij ekrany, na których ma być pulpit:",
+                                 xalign=0), False, False, 0)
+        # Układ monitorów: przełączniki w skali, ułożone jak na biurku
+        uklad = Gtk.Fixed()
+        x0 = min(m[1] for m in mon)
+        y0 = min(m[2] for m in mon)
+        s = 640 / (max(m[1] + m[3] for m in mon) - x0)
+        self.przelaczniki = {}
+        self.blokuj = False
+        for m in mon:
+            t = Gtk.ToggleButton()
+            t.set_size_request(int(m[3] * s) - 8, int(m[4] * s) - 8)
+            t.connect("toggled", self.przelacz, m[0])
+            uklad.put(t, int((m[1] - x0) * s) + 4, int((m[2] - y0) * s) + 4)
+            self.przelaczniki[m[0]] = t
+        box.pack_start(uklad, False, False, 0)
+
+        self.info = Gtk.Label(xalign=0)
+        box.pack_start(self.info, False, False, 0)
+
+        haslo_box = Gtk.Box(spacing=6)
+        haslo_box.pack_start(Gtk.Label(label="Hasło:"), False, False, 0)
+        self.haslo = Gtk.Entry(visibility=False)
+        self.haslo.set_placeholder_text("puste = bez hasła z programu")
+        self.haslo.connect("activate", self.polacz)
+        haslo_box.pack_start(self.haslo, True, True, 0)
+        box.pack_start(haslo_box, False, False, 0)
+
+        przyciski = Gtk.Box(spacing=6)
+        for etykieta, akcja in [("Wszystkie", self.wszystkie), ("Lewy + środkowy", self.domyslne)]:
+            b = Gtk.Button(label=etykieta)
+            b.connect("clicked", akcja)
+            przyciski.pack_start(b, False, False, 0)
+        self.ok = ok = Gtk.Button(label="Połącz")
+        ok.get_style_context().add_class("suggested-action")
+        ok.connect("clicked", self.polacz)
+        przyciski.pack_end(ok, False, False, 0)
+        anuluj = Gtk.Button(label="Anuluj")
+        anuluj.connect("clicked", lambda *_: Gtk.main_quit())
+        przyciski.pack_end(anuluj, False, False, 0)
+        box.pack_start(przyciski, False, False, 0)
+
+        self.connect("key-press-event", self.klawisz)
+        self.wczytaj_wybor()
+        self.haslo.grab_focus()
+
+    # --- stan ---
+    def adres(self):
+        return SERWERY[self.serwer.get_active()][1]
+
+    def wczytaj_wybor(self):
+        ids = {m[0] for m in self.mon}
+        zapis = set(self.konfig.get("ekrany", {}).get(self.adres(), [])) & ids
+        self.wybor = zapis or domyslne(self.mon)
+        self.odswiez()
+
+    def odswiez(self):
+        if not self.wybor:
+            self.info.set_markup("<b>Wybierz co najmniej jeden ekran.</b>")
+        elif not spojny(self.mon, self.wybor):
+            self.info.set_markup("<b>Te ekrany się nie stykają — FreeRDP tego nie obsługuje.</b>\n"
+                                 "Dodaj ekran pomiędzy albo wybierz sąsiednie.")
+        else:
+            self.info.set_text("Ekrany: " + ", ".join(self.opis(i) for i in self.posortowane()))
+        self.ok.set_sensitive(spojny(self.mon, self.wybor))
+        self.blokuj = True
+        for m in self.mon:
+            t = self.przelaczniki[m[0]]
+            wybrany = m[0] in self.wybor
+            t.set_active(wybrany)
+            t.set_label(f"[{m[0]}]{' główny' if m[5] else ''}\n{m[3]}×{m[4]}"
+                        + ("\n✓ RDP" if wybrany else ""))
+        self.blokuj = False
+
+    def posortowane(self):
+        return sorted(self.wybor, key=lambda i: next(m[1] for m in self.mon if m[0] == i))
+
+    def opis(self, i):
+        m = next(m for m in self.mon if m[0] == i)
+        return f"[{i}] {m[3]}×{m[4]}"
+
+    def przelacz(self, przycisk, i):
+        if self.blokuj:
+            return
+        self.wybor ^= {i}
+        self.odswiez()
+
+    # --- akcje ---
+    def wszystkie(self, *_):
+        self.wybor = {m[0] for m in self.mon}
+        self.odswiez()
+
+    def domyslne(self, *_):
+        self.wybor = domyslne(self.mon)
+        self.odswiez()
+
+    def klawisz(self, widget, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            Gtk.main_quit()
+        # 1..9 przełącza ekran o tym numerze +1 (gdy fokus nie jest w polu hasła)
+        elif not self.haslo.has_focus() and Gdk.KEY_1 <= ev.keyval <= Gdk.KEY_9:
+            i = ev.keyval - Gdk.KEY_1
+            if any(m[0] == i for m in self.mon):
+                self.wybor ^= {i}
+                self.odswiez()
+
+    def polacz(self, *_):
+        if not spojny(self.mon, self.wybor):
+            return
+        idx = self.serwer.get_active()
+        _, adres, user, domena = SERWERY[idx]
+        ids = self.posortowane()
+
+        self.konfig["ostatni"] = idx
+        self.konfig.setdefault("ekrany", {})[adres] = ids
+        zapisz_konfig(self.konfig)
+
+        cmd = [XFREERDP, f"/v:{adres}", f"/u:{user}"]
+        if domena:
+            cmd.append(f"/d:{domena}")
+        if len(ids) > 1:
+            cmd += ["/multimon", "/monitors:" + ",".join(map(str, ids))]
+        else:
+            # jeden ekran: pełny ekran na wybranym monitorze
+            cmd += ["/f", f"/monitors:{ids[0]}"]
+        cmd += OPCJE
+        haslo = self.haslo.get_text()
+
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        log = open(LOG, "a")
+        log.write("\n$ " + " ".join(cmd) + "\n")
+        log.flush()
+        self.poczatek_logu = log.tell()
+        # Wszystkie argumenty (z hasłem) przez stdin, po jednym w linii: hasła nie ma w `ps`.
+        argumenty = cmd[1:] + ([f"/p:{haslo}"] if haslo else [])
+        p = subprocess.Popen([XFREERDP, "/args-from:stdin"], stdin=subprocess.PIPE,
+                             stdout=log, stderr=log, text=True, start_new_session=True)
+        p.stdin.write("\n".join(argumenty) + "\n")
+        p.stdin.close()
+
+        # Okno chowamy, ale czekamy chwilę: jeśli xfreerdp padnie od razu, pokazujemy błąd.
+        self.hide()
+        self.proces, self.czekanie = p, 0
+        GLib.timeout_add(500, self.sprawdz_start)
+
+    def sprawdz_start(self):
+        kod = self.proces.poll()
+        self.czekanie += 1
+        if kod is None:
+            if self.czekanie >= 16:  # 8 s i nadal działa: połączenie trwa
+                Gtk.main_quit()
+                return False
+            return True
+        if kod == 0:
+            Gtk.main_quit()
+            return False
+        with open(LOG) as f:
+            f.seek(self.poczatek_logu)
+            bledy = [l.split(" - ", 1)[-1].strip() for l in f
+                     if "[ERROR]" in l and "Kerberos" not in l]
+        tekst = "\n".join(bledy[-6:]) or f"xfreerdp zakończył się z kodem {kod}."
+        d = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.ERROR,
+                              buttons=Gtk.ButtonsType.OK, text="Połączenie nie wyszło")
+        d.format_secondary_text(tekst + f"\n\nPełny log: {LOG}")
+        self.show_all()
+        d.run()
+        d.destroy()
+        return False
+
+
+def blad(tekst):
+    """Komunikat w oknie (program zwykle startuje z menu, bez terminala) i na stderr."""
+    print(tekst, file=sys.stderr)
+    d = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK,
+                          text="rdp-ekrany")
+    d.format_secondary_text(tekst)
+    d.run()
+    d.destroy()
+
+
+def main():
+    global SERWERY
+    try:
+        SERWERY = wczytaj_serwery()
+    except (OSError, ValueError, KeyError) as e:
+        blad(f"Brak lub błąd listy serwerów {SERWERY_PLIK}:\n{e}\n\n"
+             f"Utwórz ten plik, np.:\n{PRZYKLAD}")
+        sys.exit(1)
+    mon = monitory()
+    if not mon:
+        blad(f"Nie udało się odczytać monitorów z `{XFREERDP} /list:monitor`.")
+        sys.exit(1)
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+        togglebutton, button.toggle { background: #c8c8c8; color: #333; border: 2px solid #555; }
+        togglebutton:checked, button.toggle:checked { background: #3478d9; color: white; }
+    """)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    okno = Okno(mon)
+    okno.connect("destroy", Gtk.main_quit)
+    okno.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

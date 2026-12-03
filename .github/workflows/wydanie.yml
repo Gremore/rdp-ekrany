@@ -1,0 +1,63 @@
+# Tag vX.Y.Z → paczka .deb w GitHub Release + podpisane repozytorium APT na GitHub Pages.
+# Ręczne uruchomienie (workflow_dispatch) tylko odbudowuje repo APT z istniejących wydań.
+name: wydanie
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  wydanie:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Paczka i Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          WERSJA="${GITHUB_REF_NAME#v}"
+          ./build-deb.sh "$WERSJA"
+          gh release create "$GITHUB_REF_NAME" dist/*.deb --title "$GITHUB_REF_NAME" --generate-notes
+
+      - name: Repozytorium APT ze wszystkich wydań
+        env:
+          APT_GPG_KEY: ${{ secrets.APT_GPG_KEY }}
+        run: |
+          mkdir -p site
+          for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName'); do
+            gh release download "$tag" --pattern '*.deb' --dir site --skip-existing
+          done
+          cd site
+          apt-ftparchive packages . > Packages
+          gzip -k9 Packages
+          apt-ftparchive -o APT::FTPArchive::Release::Origin=Gremore \
+            -o APT::FTPArchive::Release::Label=rdp-ekrany release . > Release
+          export GNUPGHOME="$(mktemp -d)"
+          echo "$APT_GPG_KEY" | gpg --batch --import
+          gpg --batch --yes --clearsign -o InRelease Release
+          gpg --batch --yes -abs -o Release.gpg Release
+          gpg --export > klucz.gpg
+          gpg --armor --export > klucz.asc
+          cp ../README.md .
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: pages
+        uses: actions/deploy-pages@v4

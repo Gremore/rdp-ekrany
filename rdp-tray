@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Ikona RDP w górnym pasku GNOME (AppIndicator): menu z serwerami → okno rdp-ekrany.
+
+Serwery z ~/.config/rdp-ekrany-serwery.json (ten sam plik co rdp-ekrany), czytane przy
+starcie; po zmianie listy: „Odśwież listę serwerów” w menu.
+Wymaga: gir1.2-ayatanaappindicator3-0.1 i włączonego rozszerzenia ubuntu-appindicators.
+"""
+import json
+import os
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("AyatanaAppIndicator3", "0.1")
+from gi.repository import AyatanaAppIndicator3 as AppIndicator  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
+
+SERWERY_PLIK = os.path.expanduser("~/.config/rdp-ekrany-serwery.json")
+RDP_EKRANY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "rdp-ekrany")
+
+
+def serwery():
+    try:
+        with open(SERWERY_PLIK) as f:
+            return [(s["nazwa"], s["adres"]) for s in json.load(f)]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def uruchom(*argumenty):
+    subprocess.Popen([RDP_EKRANY, *argumenty], start_new_session=True)
+
+
+def zbuduj_menu(menu):
+    for dziecko in menu.get_children():
+        menu.remove(dziecko)
+    lista = serwery()
+    for nazwa, adres in lista:
+        poz = Gtk.MenuItem(label=nazwa)
+        poz.connect("activate", lambda _, a=adres: uruchom(a))
+        menu.append(poz)
+    if not lista:
+        poz = Gtk.MenuItem(label=f"Brak serwerów w {SERWERY_PLIK}")
+        poz.set_sensitive(False)
+        menu.append(poz)
+    menu.append(Gtk.SeparatorMenuItem())
+    poz = Gtk.MenuItem(label="Wybór ekranów…")
+    poz.connect("activate", lambda _: uruchom())
+    menu.append(poz)
+    poz = Gtk.MenuItem(label="Odśwież listę serwerów")
+    poz.connect("activate", lambda _: GLib.idle_add(zbuduj_menu, menu))
+    menu.append(poz)
+    poz = Gtk.MenuItem(label="Zamknij ikonę")
+    poz.connect("activate", lambda _: Gtk.main_quit())
+    menu.append(poz)
+    menu.show_all()
+
+
+def main():
+    ikona = AppIndicator.Indicator.new(
+        "rdp-ekrany", "preferences-desktop-remote-desktop",
+        AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+    ikona.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+    ikona.set_title("RDP")
+    menu = Gtk.Menu()
+    zbuduj_menu(menu)
+    ikona.set_menu(menu)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+[
+  {"nazwa": "biuro (jan)", "adres": "192.168.1.10", "uzytkownik": "jan"},
+  {"nazwa": "serwer (FIRMA\\jan)", "adres": "192.168.1.20", "uzytkownik": "jan", "domena": "FIRMA"}
+]

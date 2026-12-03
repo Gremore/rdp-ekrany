@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RDP — ikona w pasku
+Comment=Ikona w górnym pasku z listą serwerów RDP
+Exec=rdp-tray
+Icon=preferences-desktop-remote-desktop
+Terminal=false
+Categories=Network;RemoteAccess;
+X-GNOME-Autostart-enabled=true
