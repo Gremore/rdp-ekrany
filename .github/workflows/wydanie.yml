@@ -32,12 +32,14 @@ jobs:
         run: |
           WERSJA="${GITHUB_REF_NAME#v}"
           ./build-deb.sh "$WERSJA"
-          gh release create "$GITHUB_REF_NAME" dist/*.deb --title "$GITHUB_REF_NAME" --generate-notes
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" dist/*.deb --title "$GITHUB_REF_NAME" --generate-notes
 
       - name: Repozytorium APT ze wszystkich wydań
         env:
           APT_GPG_KEY: ${{ secrets.APT_GPG_KEY }}
         run: |
+          sudo apt-get install -y -qq apt-utils >/dev/null
           mkdir -p site
           for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName'); do
             gh release download "$tag" --pattern '*.deb' --dir site --skip-existing
